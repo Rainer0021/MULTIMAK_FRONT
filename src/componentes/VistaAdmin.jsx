@@ -974,7 +974,10 @@ export default function VistaAdmin({ usuario, modoNoche }) {
             if (!valor.trim()) msg = 'Ingresa el RUT de la empresa.';
             else if (!validarRutChileno(valor)) msg = 'El RUT no es válido. (verifica los dígitos ingresados).';
         }
-        if (nombre === 'giro' && !valor.trim()) msg = 'Ingresa el giro comercial.';
+        if (nombre === 'giro') {
+            if (!valor.trim()) msg = 'Ingresa el giro comercial.';
+            else if (/[0-9]/.test(valor)) msg = 'El giro comercial no puede contener números.';
+        }
         if (nombre === 'telefono') {
             if (!valor.trim()) msg = 'Ingresa un número de teléfono de contacto.';
             else if (!validarTelefonoCL(valor)) msg = 'Teléfono no válido. Ej: +56 9 8765 4321.';
@@ -983,11 +986,18 @@ export default function VistaAdmin({ usuario, modoNoche }) {
             if (!valor.trim()) msg = 'Ingresa un correo electrónico de contacto.';
             else if (!/\S+@\S+\.\S+/.test(valor)) msg = 'Correo no válido Ej: contacto@empresa.cl.';
         }
+        if (nombre === 'direccion') {
+            if (!valor.trim() || valor.trim().toLowerCase() === 'sin dirección registrada') {
+                msg = 'Ingresa la dirección de la empresa.';
+            }
+        }
         return msg;
     };
 
     const handleCambioCli = (campo, valor) => {
-        const valFormateado = campo === 'rut' ? formatearRut(valor) : valor;
+        const valFormateado = campo === 'rut'
+            ? formatearRut(valor)
+            : (campo === 'giro' ? valor.replace(/[0-9]/g, '') : valor);
         const nuevoForm = { ...formCli, [campo]: valFormateado };
         setFormCli(nuevoForm);
         const error = validarCampoCliente(campo, valFormateado);
@@ -1043,7 +1053,8 @@ export default function VistaAdmin({ usuario, modoNoche }) {
             rut: validarCampoCliente('rut', formCli.rut),
             giro: validarCampoCliente('giro', formCli.giro),
             telefono: validarCampoCliente('telefono', formCli.telefono),
-            email_contacto: validarCampoCliente('email_contacto', formCli.email_contacto)
+            email_contacto: validarCampoCliente('email_contacto', formCli.email_contacto),
+            direccion: validarCampoCliente('direccion', formCli.direccion)
         };
 
         if (Object.values(nuevosErrores).some(msg => msg !== null)) {
@@ -1355,8 +1366,8 @@ export default function VistaAdmin({ usuario, modoNoche }) {
         setEditandoOpId(op.id_operador);
         irAlFormulario('form-operador');
 
-        const licenciasArray = Array.isArray(op.TipoLicencia)
-            ? op.TipoLicencia
+        const licenciasArray = Array.isArray(op.licencias) && op.licencias.length > 0
+            ? op.licencias
             : (op.TipoLicencia ? op.TipoLicencia.split(',').map(l => l.trim()) : []);
 
         setFormOp({
@@ -1423,6 +1434,7 @@ export default function VistaAdmin({ usuario, modoNoche }) {
                 nombre: formOp.nombre.trim(),
                 apellido: formOp.apellido.trim(),
                 rut: formOp.rut,
+                licencias: listaLicencias,
                 TipoLicencia: listaLicencias.join(', '),
                 fecha_vencimiento_licencia: formOp.fecha_vencimiento_licencia || null,
                 archivo_licencia: urlLicenciaS3
@@ -2369,13 +2381,20 @@ export default function VistaAdmin({ usuario, modoNoche }) {
                                     </div>
 
                                     <div className="adm-field">
-                                        <label>Dirección</label>
+                                        <label>Dirección *</label>
                                         <input
                                             type="text"
                                             placeholder="Ej: Av. Alemania 90, Temuco"
                                             value={formCli.direccion}
-                                            onChange={e => setFormCli({ ...formCli, direccion: e.target.value })}
+                                            onChange={e => handleCambioCli('direccion', e.target.value)}
+                                            onBlur={e => handleCambioCli('direccion', e.target.value)}
+                                            style={{ borderColor: erroresCli.direccion ? '#dc2626' : '' }}
                                         />
+                                        {erroresCli.direccion && (
+                                            <span style={{ color: '#dc2626', fontSize: '11px', fontWeight: '700', marginTop: '4px', display: 'block' }}>
+                                                {erroresCli.direccion}
+                                            </span>
+                                        )}
                                     </div>
                                 </div>
 
@@ -3134,8 +3153,8 @@ export default function VistaAdmin({ usuario, modoNoche }) {
                                         const stLic = evaluarVencimiento(op.fecha_vencimiento_licencia);
                                         const urlLic = op.licencia_url || op.url_licencia || op.archivo_licencia;
 
-                                        const listaLicencias = Array.isArray(op.TipoLicencia)
-                                            ? op.TipoLicencia
+                                        const listaLicencias = Array.isArray(op.licencias) && op.licencias.length > 0
+                                            ? op.licencias
                                             : (op.TipoLicencia ? op.TipoLicencia.split(',').map(l => l.trim()) : ['Clase D']);
 
                                         return (
