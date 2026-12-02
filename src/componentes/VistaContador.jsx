@@ -112,7 +112,7 @@ export default function VistaContador({ usuario, modoNoche }) {
 
     // Modales de Trabajo y Formulario Factura / HES (incluyendo archivoHES)
     const [modalHes, setModalHes] = useState({ abierto: false, idContrato: '', numeroHes: '', totalHoras: '', estado: 'Por Aprobar', archivoHES: null });
-    const [modalFactura, setModalFactura] = useState({ abierto: false, idHes: '', folioDTE: '', montoNeto: '', iva: 0, montoTotal: 0 });
+    const [modalFactura, setModalFactura] = useState({ abierto: false, idHes: '', folioDTE: '', montoNeto: '', iva: 0, montoTotal: 0, archivoFactura: null });
     const [modalProrroga, setModalProrroga] = useState({ abierto: false, idContrato: null, nuevaFechaFin: '' });
     const [modalDoc, setModalDoc] = useState({ abierto: false, url: '', titulo: '', subtitulo: '', esPdf: false });
 
@@ -342,84 +342,114 @@ export default function VistaContador({ usuario, modoNoche }) {
             return;
         }
 
-        const hesSeleccionada = hesList.find(h => String(h.id_hes) === String(modalFactura.idHes));
-        if (hesSeleccionada && hesSeleccionada.estado.toUpperCase() !== 'APROBADA') {
-            mostrarNotificacion(`Bloqueo: La HES N° ${hesSeleccionada.numero_hes} debe estar APROBADA.`, 'error');
+        if (!modalFactura.archivoFactura) {
+            mostrarNotificacion('Adjunta el documento de la factura emitida (PDF o imagen).', 'error');
             return;
         }
 
+        const hesSeleccionada = hesList.find(
+            (h) => String(h.id_hes ?? h.id) === String(modalFactura.idHes)
+        );
+        if (hesSeleccionada && String(hesSeleccionada.estado || '').toUpperCase() !== 'APROBADA') {
+            mostrarNotificacion(
+                `Bloqueo: La HES N° ${hesSeleccionada.numero_hes} debe estar APROBADA.`,
+                'error'
+            );
+            return;
+        }
+
+        const neto = parseInt(modalFactura.montoNeto, 10);
+        if (!neto || neto <= 0) {
+            mostrarNotificacion('Ingresa un monto neto mayor a $0.', 'error');
+            return;
+        }
+
+        const ivaCalculado = Math.round(neto * 0.19);
+        const totalCalculado = neto + ivaCalculado;
+
         try {
+            const urlS3Factura = await subirArchivoAS3(modalFactura.archivoFactura);
+
             const payload = {
                 id_hes: parseInt(modalFactura.idHes, 10),
                 folio: parseInt(modalFactura.folioDTE, 10),
                 fecha_emision: fechaHoy,
-                monto_neto: parseInt(modalFactura.montoNeto, 10),
-                iva: parseInt(modalFactura.iva, 10),
-                monto_total: parseInt(modalFactura.montoTotal, 10),
-                estado_pago: 'EMITIDA'
+                monto_neto: neto,
+                iva: ivaCalculado,
+                monto_total: totalCalculado,
+                estado_pago: 'EMITIDA',
+                url_archivo: urlS3Factura
             };
-            await axios.post('/facturas/', payload).catch(() => axios.post('/facturas/', payload));
-            mostrarNotificacion(`Factura Electrónica DTE N° ${modalFactura.folioDTE} emitida correctamente.`);
-            setModalFactura({ abierto: false, idHes: '', folioDTE: '', montoNeto: '', iva: 0, montoTotal: 0 });
+
+            await axios.post('/facturas/', payload);
+            mostrarNotificacion(`Factura Electrónica DTE N° ${modalFactura.folioDTE} adjuntada y registrada.`);
+            setModalFactura({
+                abierto: false,
+                idHes: '',
+                folioDTE: '',
+                montoNeto: '',
+                iva: 0,
+                montoTotal: 0,
+                archivoFactura: null
+            });
             cargarDatosFinancieros();
         } catch (err) {
-            mostrarNotificacion('Error al emitir la factura electrónica.', 'error');
+            mostrarNotificacion(extraerErrorApi(err, 'Error al registrar la factura.'), 'error');
         }
     };
 
     const handleSubirDocEmpresa = async (e) => {
-        e.preventDefault();
-        if (!archivoDocEmpresa) {
-            mostrarNotificacion('Selecciona un archivo PDF o imagen.', 'error');
-            return;
-        }
-        if (!nombreDocEmpresa.trim()) {
-            mostrarNotificacion('Ingresa el nombre o título del documento.', 'error');
-            return;
-        }
+    e.preventDefault();
+    if (!archivoDocEmpresa) {
+        mostrarNotificacion('Selecciona un archivo PDF o imagen.', 'error');
+        return;
+    }
+    if (!nombreDocEmpresa.trim()) {
+        mostrarNotificacion('Ingresa el nombre o título del documento.', 'error');
+        return;
+    }
 
-        try {
-            const urlS3 = await subirArchivoAS3(archivoDocEmpresa);
+    try {
+        const urlS3 = await subirArchivoAS3(archivoDocEmpresa);
 
-            let idRealUsuario = usuario?.id_usuario || usuario?.id || null;
-            if (!idRealUsuario) {
-                for (const clave of ['usuario_multimak', 'usuario', 'user', 'auth_user']) {
-                    const raw = localStorage.getItem(clave) || sessionStorage.getItem(clave);
-                    if (raw) {
-                        try {
-                            const obj = JSON.parse(raw);
-                            idRealUsuario = obj?.id_usuario || obj?.id || obj?.user?.id_usuario || obj?.user?.id;
-                            if (idRealUsuario) break;
-                        } catch { /* ignorar */ }
-                    }
+        let idRealUsuario = usuario?.id_usuario || usuario?.id || null;
+        if (!idRealUsuario) {
+            for (const clave of ['usuario_multimak', 'usuario', 'user', 'auth_user']) {
+                const raw = localStorage.getItem(clave) || sessionStorage.getItem(clave);
+                if (raw) {
+                    try {
+                        const obj = JSON.parse(raw);
+                        idRealUsuario = obj?.id_usuario || obj?.id || obj?.user?.id_usuario || obj?.user?.id;
+                        if (idRealUsuario) break;
+                    } catch { /* ignorar */ }
                 }
             }
-
-            const payload = {
-                nombre_documento: nombreDocEmpresa.trim(),
-                tipo_documento: nombreDocEmpresa.trim(),
-                fecha_emision: fechaHoy,
-                fecha_carga: fechaHoy,
-                url_archivo: urlS3,
-                activo: true
-            };
-
-            if (idRealUsuario) {
-                payload.id_usuario = parseInt(idRealUsuario, 10);
-            }
-
-            await axios.post('doc-empresa/', payload);
-
-            mostrarNotificacion(`Documento "${nombreDocEmpresa.trim()}" agregado correctamente.`);
-            setArchivoDocEmpresa(null);
-            setNombreDocEmpresa('');
-            e.target.reset();
-            cargarDatosFinancieros();
-        } catch (err) {
-            const detalleServidor = err.response?.data ? JSON.stringify(err.response.data) : err.message;
-            mostrarNotificacion(`Error al guardar: ${detalleServidor}`, 'error');
         }
-    };
+
+        const payload = {
+            nombre_documento: nombreDocEmpresa.trim(),
+            tipo_documento: nombreDocEmpresa.trim(),
+            fecha_emision: fechaHoy,
+            fecha_carga: fechaHoy,
+            url_archivo: urlS3,
+            activo: true
+        };
+
+        if (idRealUsuario) {
+            payload.id_usuario = parseInt(idRealUsuario, 10);
+        }
+
+        await axios.post('/doc-empresa/', payload);
+
+        mostrarNotificacion(`Documento "${nombreDocEmpresa.trim()}" agregado correctamente.`);
+        setArchivoDocEmpresa(null);
+        setNombreDocEmpresa('');
+        e.target.reset();
+        cargarDatosFinancieros();
+    } catch (err) {
+        mostrarNotificacion(extraerErrorApi(err, 'Error al guardar el documento.'), 'error');
+    }
+};
 
     const abrirVisor = async ({ url, titulo, subtitulo }) => {
         if (!url) return;
@@ -809,11 +839,12 @@ export default function VistaContador({ usuario, modoNoche }) {
                                                                         folioDTE: '',
                                                                         montoNeto: netoEst,
                                                                         iva: ivaCalc,
-                                                                        montoTotal: netoEst + ivaCalc
+                                                                        montoTotal: netoEst + ivaCalc,
+                                                                        archivoFactura: null
                                                                     });
                                                                 }}
                                                             >
-                                                                Emitir Factura 📄
+                                                                Adjuntar Factura 📄
                                                             </button>
                                                         ) : (
                                                             <span style={{ fontSize: '11px', color: '#dc2626' }}>Requiere HES Aprobada</span>
@@ -825,6 +856,7 @@ export default function VistaContador({ usuario, modoNoche }) {
                                     )}
                                 </tbody>
                             </table>
+                            
                         </div>
                     </div>
 
@@ -841,24 +873,41 @@ export default function VistaContador({ usuario, modoNoche }) {
                                         <th className="right">Monto Neto</th>
                                         <th className="right">IVA (19%)</th>
                                         <th className="right">Total ($CLP)</th>
+                                        <th>Documento (S3)</th>
                                         <th>Estado</th>
                                     </tr>
                                 </thead>
                                 <tbody>
                                     {facturas.length === 0 ? (
-                                        <tr><td colSpan="7" className="cnt-no-data">No se registran facturas electrónicas emitidas.</td></tr>
+                                        <tr><td colSpan="8" className="cnt-no-data">No se registran facturas adjuntas.</td></tr>
                                     ) : (
-                                        facturas.map((f) => (
-                                            <tr key={f.id_factura}>
-                                                <td className="bold mono">N° {f.folio}</td>
-                                                <td className="mono">HES #{f.id_hes?.numero_hes || f.id_hes}</td>
-                                                <td className="mono">{f.fecha_emision}</td>
-                                                <td className="right mono">${parseInt(f.monto_neto || 0, 10).toLocaleString('es-CL')}</td>
-                                                <td className="right mono">${parseInt(f.iva || 0, 10).toLocaleString('es-CL')}</td>
-                                                <td className="monto-ingreso right">${parseInt(f.monto_total || 0, 10).toLocaleString('es-CL')}</td>
-                                                <td><span className="cnt-badge-hes aprobada">{f.estado_pago || 'EMITIDA'}</span></td>
-                                            </tr>
-                                        ))
+                                        facturas.map((f) => {
+                                            const urlDocFac = f.url_archivo || f.archivo;
+                                            return (
+                                                <tr key={f.id_factura}>
+                                                    <td className="bold mono">N° {f.folio}</td>
+                                                    <td className="mono">HES #{f.hes_numero || f.id_hes?.numero_hes || f.id_hes}</td>
+                                                    <td className="mono">{f.fecha_emision}</td>
+                                                    <td className="right mono">${parseInt(f.monto_neto || 0, 10).toLocaleString('es-CL')}</td>
+                                                    <td className="right mono">${parseInt(f.iva || 0, 10).toLocaleString('es-CL')}</td>
+                                                    <td className="monto-ingreso right">${parseInt(f.monto_total || 0, 10).toLocaleString('es-CL')}</td>
+                                                    <td>
+                                                        {urlDocFac ? (
+                                                            <button
+                                                                type="button"
+                                                                className="cnt-btn-s3"
+                                                                onClick={() => abrirVisor({ url: urlDocFac, titulo: `Factura DTE N° ${f.folio}` })}
+                                                            >
+                                                                Ver Factura
+                                                            </button>
+                                                        ) : (
+                                                            <span className="cnt-panel-sub">Sin archivo</span>
+                                                        )}
+                                                    </td>
+                                                    <td><span className="cnt-badge-hes aprobada">{f.estado_pago || 'EMITIDA'}</span></td>
+                                                </tr>
+                                            );
+                                        })
                                     )}
                                 </tbody>
                             </table>
@@ -1216,39 +1265,82 @@ export default function VistaContador({ usuario, modoNoche }) {
 
             {/* MODAL EMITIR FACTURA */}
             {modalFactura.abierto && (
-                <div className="cnt-modal-overlay" onClick={() => setModalFactura({ abierto: false, idHes: '', folioDTE: '', montoNeto: '', iva: 0, montoTotal: 0 })}>
-                    <div className="cnt-modal-card" onClick={(e) => e.stopPropagation()}>
-                        <div className="cnt-modal-head">
-                            <h3 className="cnt-modal-title">Emitir Factura Electrónica (DTE)</h3>
-                            <button className="cnt-btn-close" onClick={() => setModalFactura({ abierto: false, idHes: '', folioDTE: '', montoNeto: '', iva: 0, montoTotal: 0 })}>✕</button>
-                        </div>
-                        <form onSubmit={handleEmitirFactura} noValidate className="cnt-modal-body">
-                            <div className="cnt-input-group">
-                                <label>Folio DTE Factura</label>
-                                <input type="number" placeholder="Ej: 208" value={modalFactura.folioDTE} onChange={(e) => setModalFactura({ ...modalFactura, folioDTE: e.target.value })} />
+                           <div
+                                className="cnt-modal-overlay"
+                                onClick={() =>
+                                    setModalFactura({
+                                        abierto: false,
+                                        idHes: '',
+                                        folioDTE: '',
+                                        montoNeto: '',
+                                        iva: 0,
+                                        montoTotal: 0,
+                                        archivoFactura: null
+                                    })
+                                }
+                            >
+                                <div className="cnt-modal-card" onClick={(e) => e.stopPropagation()}>
+                                    <div className="cnt-modal-head">
+                                        <h3 className="cnt-modal-title">Adjuntar Factura Emitida (DTE)</h3>
+                                        <button
+                                            className="cnt-btn-close"
+                                            onClick={() =>
+                                                setModalFactura({
+                                                    abierto: false,
+                                                    idHes: '',
+                                                    folioDTE: '',
+                                                    montoNeto: '',
+                                                    iva: 0,
+                                                    montoTotal: 0,
+                                                    archivoFactura: null
+                                                })
+                                            }
+                                        >
+                                            ✕
+                                        </button>
+                                    </div>
+                                    <form onSubmit={handleEmitirFactura} noValidate className="cnt-modal-body">
+                                        <div className="cnt-input-group">
+                                            <label>Folio DTE Factura</label>
+                                            <input
+                                                type="number"
+                                                placeholder="Ej: 208"
+                                                value={modalFactura.folioDTE}
+                                                onChange={(e) => setModalFactura({ ...modalFactura, folioDTE: e.target.value })}
+                                            />
+                                        </div>
+                                        <div className="cnt-input-group">
+                                            <label>Monto Neto ($CLP)</label>
+                                            <input
+                                                type="number"
+                                                placeholder="Ej: 3647512"
+                                                value={modalFactura.montoNeto}
+                                                onChange={(e) => handleCambioMontoNeto(e.target.value)}
+                                            />
+                                        </div>
+                                        <div className="cnt-input-group">
+                                            <label>IVA 19%</label>
+                                            <input type="number" value={modalFactura.iva} readOnly />
+                                        </div>
+                                        <div className="cnt-input-group">
+                                            <label>Monto Total ($CLP)</label>
+                                            <input type="number" value={modalFactura.montoTotal} readOnly />
+                                        </div>
+                                        <div className="cnt-input-group">
+                                            <label>Adjuntar Factura (PDF o Imagen - S3)</label>
+                                            <input
+                                                type="file"
+                                                accept="application/pdf,image/*"
+                                                onChange={(e) =>
+                                                    setModalFactura({ ...modalFactura, archivoFactura: e.target.files?.[0] || null })
+                                                }
+                                            />
+                                        </div>
+                                        <button type="submit" className="cnt-btn-action dark">Guardar Factura</button>
+                                    </form>
+                                </div>
                             </div>
-                            <div className="cnt-input-group">
-                                <label>Monto Neto ($CLP)</label>
-                                <input
-                                    type="number"
-                                    placeholder="Ej: 3647512"
-                                    value={modalFactura.montoNeto}
-                                    onChange={(e) => handleCambioMontoNeto(e.target.value)}
-                                />
-                            </div>
-                            <div className="cnt-input-group">
-                                <label>IVA 19%</label>
-                                <input type="number" value={modalFactura.iva} readOnly />
-                            </div>
-                            <div className="cnt-input-group">
-                                <label>Monto Total ($CLP)</label>
-                                <input type="number" value={modalFactura.montoTotal} readOnly />
-                            </div>
-                            <button type="submit" className="cnt-btn-action dark">Emitir Factura</button>
-                        </form>
-                    </div>
-                </div>
-            )}
+                        )}
 
             {/* VISOR DE DOCUMENTOS S3 */}
             {modalDoc.abierto && (
